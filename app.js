@@ -525,8 +525,12 @@ async function startGame(nextRound = false) {
     upd[`players/${id}/role`] = roles[id]; upd[`players/${id}/caughtAt`] = null;
     upd[`players/${id}/fx`] = null; upd[`players/${id}/inv`] = startingInv(s, roles[id]);
   });
-  if (s.area) for (let i = 1; i <= s.drops; i++) { const p = randInDisk(s.area, s.area.r * 0.95); upd[`drops/d${i}`] = { lat: p.lat, lng: p.lng, t: now }; }
-  await S.db.update(path(), upd);
+  if (s.area && s.drops > 0) {
+    upd.drops = {};
+    for (let i = 1; i <= s.drops; i++) { const p = randInDisk(s.area, s.area.r * 0.95); upd.drops[`d${i}`] = { lat: p.lat, lng: p.lng, t: now }; }
+  }
+  try { await S.db.update(path(), upd); }
+  catch (e) { toast('Could not start: ' + e.message, 8000); console.error(e); return; }
   const label = s.mode === 'classic' ? `Round ${round}: Team ${runnerTeam} runs!` : `Infection round ${round} started!`;
   S.db.push(path('events'), { t: now, text: label });
 }

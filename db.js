@@ -91,6 +91,10 @@ function localBackend() {
     get: async (p) => clone(getAt(load(), p)),
     set: async (p, v) => save(setAt(load(), p, v)),
     async update(p, obj) {
+      // same rule as Firebase: no key may be inside another key of the same update
+      const ks = Object.keys(obj);
+      for (const a of ks) for (const b of ks) if (a !== b && b.startsWith(a + '/')) throw new Error(`update(): path ${a} is an ancestor of ${b}`);
+      for (const [k, v] of Object.entries(obj)) if (v === undefined || JSON.stringify(v ?? null).includes('undefined')) throw new Error(`update(): undefined value at ${k}`);
       let tree = load();
       for (const [k, v] of Object.entries(obj)) tree = setAt(tree, p + '/' + k, v);
       save(tree);
