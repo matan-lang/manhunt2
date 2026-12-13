@@ -6,6 +6,7 @@ const DEFAULTS = {
   circleStart: 400, shrink: 25, circleMin: 75, warnSec: 30, near1: 100, near2: 50, near3: 25, huntNear: 50, huntNearCd: 3, trapRadius: 15, teamVision: true, startHunters: 1, area: null,
   puRunnerStart: 1, puHunterStart: 2, drops: 3, dropRespawn: 2, pu: null,
 };
+export const VERSION = 'v8';
 const DEFAULT_CENTER = { lat: 32.7135, lng: 35.1260 };
 const COLORS = ['#f97316', '#a855f7', '#22c55e', '#eab308', '#ec4899', '#14b8a6', '#f43f5e', '#84cc16', '#06b6d4', '#e879f9'];
 const FRESH_MS = 120000;
@@ -91,6 +92,7 @@ async function boot() {
   S.me = S.store.getItem('mh-id') || genId();
   S.store.setItem('mh-id', S.me);
   show('#demoNote', S.db.demo);
+  document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Manhunt ' + VERSION + (S.db.demo ? ' · demo' : ''); });
   if (S.db.demo) window.__mh = S; // debugging hook in demo mode only
   $('#nameIn').value = localStorage.getItem('mh-name') || '';
   const qp = new URLSearchParams(location.search).get('g');
@@ -1132,6 +1134,12 @@ function bindUi() {
 }
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
+  // when a new version takes over, reload once so you're running it
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded && !S.code) { reloaded = true; location.reload(); } });
 }
+// show unexpected errors instead of failing silently
+window.addEventListener('unhandledrejection', (e) => toast('Error: ' + (e.reason?.message || e.reason), 8000));
+window.addEventListener('error', (e) => toast('Error: ' + e.message, 8000));
 boot();
