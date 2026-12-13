@@ -18,7 +18,7 @@ Runner: 👻 Ghost (next ping shows no signal) · 🎭 Decoy (next circle lands 
 📡 Radar (see all hunters for 10 s) · 📵 Jammer (hunters within 150 m lose their teammates for 60 s)
 
 Hunter: 🔍 Scan (ping right now) · 🎯 Sharp ping (next circles half the size) · 📍 Tracker (one runner's exact spot for 10 s) ·
-🤫 Silent step (no hearts for runners for 2 min) · 🧊 Freeze (runners must hold still for 30 s; movers are revealed for 60 s)
+🤫 Silent step (no hearts for runners for 2 min) · 🪤 Trap (hidden trap where you stand; you're notified when a runner walks into it) · 🧊 Freeze (runners must hold still for 30 s; movers are revealed for 60 s)
 
 ## Try it without Firebase
 While `firebase-config.js` still says PASTE, the app runs in **demo mode**. Open it in several tabs of one
@@ -35,6 +35,11 @@ browser; each tab is a player. Tap the map to move.
    ```
    Your game is then at `https://manhunt-f7314.web.app`.
 4. On each phone, open the link, then choose **Add to Home Screen** (iPhone: Share button; Android: ⋮ menu).
+
+## Notifications
+The app asks for notification permission when you create or join a game. Alerts: pings, ping warnings, hunter hearts,
+"runner nearby" for hunters (with a cooldown), traps, Freeze, Tracker, out of bounds and SOS.
+Notifications come from the app itself, so they only arrive while the app is open (screen on, or recently in the background).
 
 ## Playing tips
 - Keep the app open with the screen on. GPS only updates while it's in front, and the app asks the phone to stay awake.

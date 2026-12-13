@@ -1,5 +1,5 @@
 // Network-first for the app's own files, cached copy when offline.
-const CACHE = 'manhunt-v4';
+const CACHE = 'manhunt-v5';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'firebase-config.js',
   'manifest.webmanifest', 'vendor/leaflet.js', 'vendor/leaflet.css', 'icons/icon-192.png'];
 self.addEventListener('install', (e) => {
@@ -19,4 +19,13 @@ self.addEventListener('fetch', (e) => {
       return res;
     }).catch(() => caches.match(e.request, { ignoreSearch: true }))
   );
+});
+
+// Tapping a notification brings the game back to the front
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+    for (const c of cs) if ('focus' in c) return c.focus();
+    return self.clients.openWindow('./');
+  }));
 });

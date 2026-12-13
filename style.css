@@ -138,3 +138,5 @@ h4.sub { margin: 18px 0 6px; font-size: 14px; }
 .puchip.runner { color: #86efac; border-color: #15803d; background: #0b2616; }
 .puchip.hunter { color: #fca5a5; border-color: #b91c1c; background: #300d0d; }
 .puchip.off { opacity: .35; text-decoration: line-through; }
+
+.trap-ic { font-size: 18px; line-height: 22px; text-align: center; filter: drop-shadow(0 0 3px #000); }

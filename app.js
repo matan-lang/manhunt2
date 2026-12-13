@@ -3,7 +3,7 @@ import { initDb } from './db.js';
 // ---------- constants & helpers ----------
 const DEFAULTS = {
   mode: 'classic', duration: 30, headStart: 5, pingMin: 3, pingMax: 7,
-  circleStart: 400, shrink: 25, circleMin: 75, warnSec: 30, near1: 100, near2: 50, near3: 25, teamVision: true, startHunters: 1, area: null,
+  circleStart: 400, shrink: 25, circleMin: 75, warnSec: 30, near1: 100, near2: 50, near3: 25, huntNear: 50, huntNearCd: 3, trapRadius: 15, teamVision: true, startHunters: 1, area: null,
   puRunnerStart: 1, puHunterStart: 2, drops: 3, dropRespawn: 2, pu: null,
 };
 const DEFAULT_CENTER = { lat: 32.7135, lng: 35.1260 };
@@ -43,6 +43,18 @@ function toast(text, ms = 3500) {
   setTimeout(() => t.remove(), ms);
 }
 function buzz(p) { try { navigator.vibrate && navigator.vibrate(p); } catch {} }
+// System notification (works while the app is open, including when the screen is dimmed or you're in another app briefly)
+async function notify(title, body = '', tag = 'mh') {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    const opts = { body, tag, renotify: true, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', vibrate: [200, 100, 200] };
+    const reg = navigator.serviceWorker && (await navigator.serviceWorker.getRegistration());
+    if (reg) await reg.showNotification(title, opts); else new Notification(title, opts);
+  } catch (e) { console.warn('notify', e); }
+}
+function askNotify() {
+  try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().then(() => S.game && renderLobby(S.game)); } catch {}
+}
 let actx = null;
 document.addEventListener('pointerdown', () => {
   try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch {}
@@ -62,7 +74,7 @@ const S = {
   db: null, store: localStorage, me: null, code: null, game: null, unsub: null, unsubConn: null,
   pos: null, fakeGps: false, lastWrite: { t: 0, lat: 0, lng: 0 },
   map: null, dyn: null, fitKey: null, screen: 'home',
-  seenEvents: new Set(), lastPingSeen: 0, round: 0, warnedPing: -1, lastNearBuzz: 0, lastTier: 0, oobBuzz: 0, sosArmed: 0, safetySeen: 0, triedDrops: new Set(), radarUntil: 0, trackUntil: 0, trackPid: null, pickTracker: null, freezeT: 0, freezeAnchor: null, freezeBusted: false,
+  seenEvents: new Set(), lastPingSeen: 0, round: 0, warnedPing: -1, lastNearBuzz: 0, lastTier: 0, oobBuzz: 0, sosArmed: 0, safetySeen: 0, huntNearAt: 0, trackedSeen: 0, seenTraps: new Set(), trapTried: new Set(), triedDrops: new Set(), radarUntil: 0, trackUntil: 0, trackPid: null, pickTracker: null, freezeT: 0, freezeAnchor: null, freezeBusted: false,
   endDismissed: -1, tagArmed: 0, busy: false, wakeLock: null, geoWatch: null,
 };
 const G = () => S.game;
@@ -237,7 +249,7 @@ function onGame(g) {
 
   if (st.round !== S.round) {
     S.round = st.round; S.lastPingSeen = 0; S.warnedPing = -1; S.fitKey = null;
-    S.triedDrops = new Set(); S.radarUntil = 0; S.trackUntil = 0; S.freezeT = 0; S.pickTracker = null;
+    S.triedDrops = new Set(); S.trapTried = new Set(); S.huntNearAt = 0; S.radarUntil = 0; S.trackUntil = 0; S.freezeT = 0; S.pickTracker = null;
   }
 
   // events → toasts
@@ -247,18 +259,28 @@ function onGame(g) {
   // role change (e.g. infected)
   const role = myRole();
   if (prev && prev.players?.[S.me]?.role === 'runner' && role === 'hunter' && st.phase === 'playing') {
-    buzz([300, 100, 300]); toast("You're a hunter now. Go get them!", 5000);
+    buzz([300, 100, 300]); toast("You're a hunter now. Go get them!", 5000); notify('🧟 You were infected!', "You're a hunter now. Go get them!", 'role');
   }
   // new ping
   if (g.ping && g.ping.i > S.lastPingSeen && st.phase === 'playing') {
     S.lastPingSeen = g.ping.i;
     if (role === 'runner') { toast('📡 Hunters just got a ping on your area'); buzz(200); }
-    else { toast(`📡 Ping #${g.ping.i}! Runner areas updated`); buzz([200, 100, 200]); beep(880, 2); }
+    else { toast(`📡 Ping #${g.ping.i}! Runner areas updated`); buzz([200, 100, 200]); beep(880, 2); notify(`📡 Ping #${g.ping.i}`, 'Runner areas updated on the map', 'ping'); }
   }
 
+  for (const [id, t] of Object.entries(g.traps || {})) {
+    if (!t.trig || S.seenTraps.has(id)) continue;
+    S.seenTraps.add(id);
+    if (!prev || st.phase !== 'playing') continue; // don't replay old traps when (re)joining
+    if (t.by === S.me) {
+      buzz([200, 80, 200, 80, 600]); beep(1100, 3);
+      toast(`🪤 ${t.trig.name} walked into your trap!`, 6000);
+      notify('🪤 Trap triggered!', `${t.trig.name} walked into your trap`, 'trap');
+    } else if (role === 'hunter') toast(`🪤 ${t.trig.name} walked into ${t.byName}'s trap!`, 5000);
+  }
   if (st.endReason === 'safety' && st.safety && st.safety.t !== S.safetySeen) {
     S.safetySeen = st.safety.t; S.endDismissed = -1;
-    if (st.safety.pid !== S.me) { buzz([800, 200, 800, 200, 800]); beep(1000, 5); }
+    if (st.safety.pid !== S.me) { buzz([800, 200, 800, 200, 800]); beep(1000, 5); notify(`🆘 ${st.safety.name} pressed SOS`, 'The game is stopped. Open the app to see where they are.', 'sos'); }
   }
   if (st.phase === 'lobby') { setScreen('lobby'); renderLobby(g); }
   else { setScreen('game'); renderGame(g); }
@@ -301,6 +323,14 @@ function renderLobby(g) {
   if (settingsBuiltFor !== key + s.mode) { buildSettings(host, s); settingsBuiltFor = key + s.mode; }
   if (host) fillSettings(s); else $('#settings').innerHTML = settingsSummary(s);
 
+  const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+  show('#notifyCard', perm !== 'granted');
+  $('#notifyText').textContent = perm === 'denied'
+    ? 'Notifications are blocked. Turn them on for this site in your phone settings to get game alerts.'
+    : perm === 'unsupported'
+      ? "This browser can't show notifications. On iPhone, add the app to your home screen first."
+      : 'Get alerts for pings, nearby players and traps.';
+  show('#notifyBtn', perm === 'default');
   show('#startBtn', host);
   show('#waitHost', !host);
   drawMap(g, S.db.now());
@@ -318,6 +348,9 @@ const FIELDS = [
   ['near1', 'Hunter alert ♥ (m)', 0, 2000, 'Runners see hearts as a hunter gets closer'],
   ['near2', 'Hunter alert ♥♥ (m)', 0, 2000],
   ['near3', 'Hunter alert ♥♥♥ + vibrate (m)', 0, 2000],
+  ['huntNear', 'Tell hunters a runner is within (m)', 0, 2000, '0 = off'],
+  ['huntNearCd', '…at most once every (min)', 0, 60],
+  ['trapRadius', 'Trap trigger radius (m)', 5, 100],
   ['startHunters', 'Starting hunters', 1, 50, 'Used when you don\'t pick them yourself', 'infection'],
   ['puHunterStart', 'Hunter starting power-ups', 0, 5],
   ['puRunnerStart', 'Runner starting power-ups', 0, 5],
@@ -385,6 +418,7 @@ function settingsSummary(s) {
     `Circle: ${s.circleStart} m, shrinking ${s.shrink}% per ping, down to ${s.circleMin} m`,
     `Runners get a ${s.warnSec}s ping warning`,
     `Hunter alerts: ♥ ${s.near1} m · ♥♥ ${s.near2} m · ♥♥♥ + vibrate ${s.near3} m`,
+    s.huntNear > 0 ? `Hunters are told when a runner is within ${s.huntNear} m (at most every ${s.huntNearCd} min)` : 'Hunters get no proximity alerts',
     s.teamVision ? 'Teammates see each other live' : 'Teammates can\'t see each other',
     `Power-ups: hunters start with ${s.puHunterStart}, runners with ${s.puRunnerStart}; ${s.drops} drops on the map`,
     'In play: ' + Object.keys(PU).filter((k) => puOn(s, k)).map((k) => PU[k].icon + ' ' + PU[k].name).join(', '),
@@ -436,7 +470,7 @@ async function startGame(nextRound = false) {
       nextPingAt: hsEnd + rand(s.pingMin, s.pingMax) * 60000, pingIndex: 0, safety: null,
       dropSeq: s.drops, nextDropAt: hsEnd + s.dropRespawn * 60000,
     },
-    ping: null, events: null, drops: null,
+    ping: null, events: null, drops: null, traps: null,
   };
   ids.forEach((id) => {
     upd[`players/${id}/role`] = roles[id]; upd[`players/${id}/caughtAt`] = null;
@@ -541,6 +575,20 @@ async function tick() {
         pickBusy = false;
       }
     }
+    // runners walking into traps
+    if (S.pos && role === 'runner') {
+      for (const [id, t] of Object.entries(g.traps || {})) {
+        if (t.trig || t.lat == null || S.trapTried.has(id) || dist(S.pos, t) > s.trapRadius) continue;
+        S.trapTried.add(id);
+        const name = myPlayer().name;
+        S.db.transaction(path(`traps/${id}/trig`), (cur) => (cur ? undefined : { pid: S.me, name, t: now })).then((res) => {
+          if (res.committed && res.value?.pid === S.me) {
+            buzz([600, 150, 600]); toast('🪤 You walked into a trap! The hunter knows where you are.', 5000);
+            notify('🪤 You walked into a trap!', 'The hunter who set it knows where you are. Move!', 'trap');
+          }
+        }).catch(() => {});
+      }
+    }
     // end conditions
     const runners = Object.values(g.players).filter((p) => p.role === 'runner');
     const reason = !runners.length ? 'caught' : (st.endsAt && now >= st.endsAt ? 'time' : null);
@@ -580,6 +628,7 @@ const PU = {
   sharp:   { side: 'hunter', icon: '🎯', name: 'Sharp ping', desc: 'The next ping circles are half the size.' },
   tracker: { side: 'hunter', icon: '📍', name: 'Tracker', desc: "See one runner's exact spot for 10 seconds." },
   silent:  { side: 'hunter', icon: '🤫', name: 'Silent step', desc: "For 2 min you don't set off runners' hearts." },
+  trap:    { side: 'hunter', icon: '🪤', name: 'Trap', desc: "Set a hidden trap where you stand. When a runner walks into it, you're notified and see where." },
   freeze:  { side: 'hunter', icon: '🧊', name: 'Freeze', desc: 'Runners must hold still for 30 s. Anyone who moves is revealed for 60 s.' },
 };
 const puOn = (s, type) => s.pu?.[type] !== false;
@@ -622,6 +671,12 @@ async function usePu(key, targetPid) {
       S.trackUntil = now + 10000; S.trackPid = targetPid; S.pickTracker = null;
       await S.db.set(path(`players/${targetPid}/fx/trackedUntil`), now + 10000);
       toast(`📍 Tracking ${g.players[targetPid]?.name} for 10 s`); show('#puSheet', false);
+      break;
+    }
+    case 'trap': {
+      if (!S.pos) { toast('No GPS position yet'); return; }
+      await S.db.push(path('traps'), { lat: S.pos.lat, lng: S.pos.lng, by: S.me, byName: myPlayer().name, t: now });
+      toast('🪤 Trap set here. You\'ll be notified when a runner walks into it');
       break;
     }
     case 'silent': await S.db.set(me + '/silentUntil', now + 120000); toast('🤫 Silent for 2 minutes'); break;
@@ -747,7 +802,7 @@ function updateHud(g, now) {
     const dt = st.nextPingAt - now;
     if (s.warnSec > 0 && dt > 0 && dt <= s.warnSec * 1000) {
       banners.push(`<div class="banner warn">📡 Ping in ${Math.ceil(dt / 1000)}s</div>`);
-      if (S.warnedPing !== st.pingIndex) { S.warnedPing = st.pingIndex; buzz([150, 80, 150]); beep(660, 2); }
+      if (S.warnedPing !== st.pingIndex) { S.warnedPing = st.pingIndex; buzz([150, 80, 150]); beep(660, 2); notify(`📡 Ping in ${Math.ceil(dt / 1000)} s`, 'Hunters are about to see your area', 'pingwarn'); }
     }
     if (!inHead) {
       let d = Infinity;
@@ -761,19 +816,22 @@ function updateHud(g, now) {
         const text = tier === 3 ? `Hunter within ${s.near3} m!` : tier === 2 ? `Hunter within ${s.near2} m` : `Hunter within ${s.near1} m`;
         banners.push(`<div class="banner near t${tier}"><div class="hearts">${hearts}</div>${text}</div>`);
       }
-      if (tier > S.lastTier) { buzz(tier === 3 ? [500, 120, 500] : 120 * tier); beep(440 + tier * 110, tier); S.lastNearBuzz = now; }
+      if (tier > S.lastTier) {
+        buzz(tier === 3 ? [500, 120, 500] : 120 * tier); beep(440 + tier * 110, tier); S.lastNearBuzz = now;
+        notify('♥'.repeat(tier) + ` Hunter within ${[0, s.near1, s.near2, s.near3][tier]} m`, tier === 3 ? 'Run!' : 'A hunter is getting close', 'near');
+      }
       else if (tier === 3 && now - S.lastNearBuzz > 3000) { S.lastNearBuzz = now; buzz([500, 120, 500]); }
       S.lastTier = tier;
     } else S.lastTier = 0;
     if (s.area && dist(S.pos, s.area) > s.area.r) {
       banners.push('<div class="banner danger">🚧 Out of bounds! Hunters can see your exact spot.</div>');
-      if (now - S.oobBuzz > 20000) { S.oobBuzz = now; buzz(600); }
+      if (now - S.oobBuzz > 20000) { S.oobBuzz = now; buzz(600); notify('🚧 Out of bounds!', 'Hunters can see your exact spot. Get back inside.', 'oob'); }
     }
   }
   const fz = st.freeze, me = myPlayer();
   if (st.phase === 'playing' && fz && now < fz.until) {
     if (role === 'runner' && S.pos) {
-      if (S.freezeT !== fz.t) { S.freezeT = fz.t; S.freezeAnchor = { ...S.pos }; S.freezeBusted = false; buzz([700, 150, 700]); beep(300, 3); }
+      if (S.freezeT !== fz.t) { S.freezeT = fz.t; S.freezeAnchor = { ...S.pos }; S.freezeBusted = false; buzz([700, 150, 700]); beep(300, 3); notify('🧊 FREEZE!', "Don't move for 30 seconds or hunters will see you", 'freeze'); }
       if (!S.freezeBusted && dist(S.pos, S.freezeAnchor) > 25) {
         S.freezeBusted = true; buzz(1000);
         S.db.set(path(`players/${S.me}/fx/exposedUntil`), now + 60000);
@@ -784,6 +842,9 @@ function updateHud(g, now) {
     } else if (role === 'hunter') {
       banners.push(`<div class="banner freeze">🧊 Freeze: runners who move get revealed (${fmt(fz.until - now)})</div>`);
     }
+  }
+  if (st.phase === 'playing' && role === 'runner' && me?.fx?.trackedUntil > now && S.trackedSeen !== me.fx.trackedUntil) {
+    S.trackedSeen = me.fx.trackedUntil; buzz([300, 100, 300]); notify('📍 You are being tracked!', 'A hunter can see your exact spot for 10 s', 'tracked');
   }
   if (st.phase === 'playing' && role === 'runner' && me?.fx?.trackedUntil > now) {
     banners.push('<div class="banner danger">📍 A hunter is tracking you!</div>');
@@ -798,6 +859,18 @@ function updateHud(g, now) {
   $('#puBtn').textContent = `⚡ ${invN}`;
   show('#puBtn', st.phase === 'playing' && (role === 'runner' || role === 'hunter'));
   if (!$('#puSheet').classList.contains('hidden')) renderPuSheet(g);
+  if (st.phase === 'playing' && role === 'hunter' && !inHead && S.pos && s.huntNear > 0) {
+    let d = Infinity;
+    for (const [id, p] of Object.entries(g.players)) {
+      const l = g.locs?.[id];
+      if (p.role === 'runner' && l && now - l.t < 60000) d = Math.min(d, dist(S.pos, l));
+    }
+    if (d <= s.huntNear && now - S.huntNearAt > s.huntNearCd * 60000) {
+      S.huntNearAt = now; buzz([200, 80, 200, 80, 200]); beep(990, 2);
+      toast(`🎯 A runner is within ${s.huntNear} m!`, 5000);
+      notify('🎯 Runner nearby!', `A runner is within ${s.huntNear} m of you`, 'huntnear');
+    }
+  }
   if (st.phase === 'playing' && role === 'hunter' && inHead) {
     banners.push('<div class="banner info">Wait for the head start to finish</div>');
   }
@@ -880,6 +953,18 @@ function drawMap(g, now) {
           }
         }
       }
+      // traps (hunters only)
+      if (role === 'hunter' || role === 'caught') {
+        for (const t of Object.values(g.traps || {})) {
+          if (t.lat == null) continue;
+          if (t.trig) {
+            if (now - t.trig.t < 120000) lbl(L.circleMarker([t.lat, t.lng], { radius: 10, color: '#fff', weight: 3, fillColor: '#ef4444', fillOpacity: 1 }).addTo(layer), `🪤 ${t.trig.name} (${fmt(now - t.trig.t)} ago)`, 'oob');
+            continue;
+          }
+          L.circle([t.lat, t.lng], { radius: s.trapRadius, color: '#a3a3a3', weight: 1, dashArray: '3 4', fillOpacity: 0.05, interactive: false }).addTo(layer);
+          L.marker([t.lat, t.lng], { icon: L.divIcon({ className: 'trap-ic', html: '🪤', iconSize: [22, 22] }), interactive: false }).addTo(layer);
+        }
+      }
       // runners revealed by Freeze, and the Tracker target
       for (const [id, p] of Object.entries(g.players)) {
         const l = g.locs?.[id];
@@ -939,8 +1024,9 @@ function drawMap(g, now) {
 
 // ---------- UI bindings ----------
 function bindUi() {
-  $('#createBtn').onclick = createGame;
-  $('#joinBtn').onclick = joinGame;
+  $('#createBtn').onclick = () => { askNotify(); createGame(); };
+  $('#joinBtn').onclick = () => { askNotify(); joinGame(); };
+  $('#notifyBtn').onclick = askNotify;
   $('#codeIn').onkeydown = (e) => { if (e.key === 'Enter') joinGame(); };
   $('#leaveBtn').onclick = leaveGame;
   $('#quitBtn').onclick = () => { if (S.tagArmed === -2) { leaveGame(); } else { S.tagArmed = -2; $('#quitBtn').textContent = 'Tap again to leave'; setTimeout(() => { $('#quitBtn').textContent = 'Leave game'; S.tagArmed = 0; }, 3000); } };
@@ -960,7 +1046,7 @@ function bindUi() {
     if (!S.pos) return toast('No GPS position yet');
     S.db.set(path('settings/area'), { lat: S.pos.lat, lng: S.pos.lng, r: G().settings.area?.r || 800 });
   };
-  $('#startBtn').onclick = () => startGame(false);
+  $('#startBtn').onclick = () => { askNotify(); startGame(false); };
   $('#centerBtn').onclick = () => { if (S.pos && S.map) S.map.setView([S.pos.lat, S.pos.lng], Math.max(S.map.getZoom(), 16)); };
   $('#playersBtn').onclick = () => show('#sheet', true);
   $('#sheetClose').onclick = () => show('#sheet', false);
