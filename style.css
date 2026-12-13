@@ -140,3 +140,6 @@ h4.sub { margin: 18px 0 6px; font-size: 14px; }
 .puchip.off { opacity: .35; text-decoration: line-through; }
 
 .trap-ic { font-size: 18px; line-height: 22px; text-align: center; filter: drop-shadow(0 0 3px #000); }
+
+.head-wrap { background: none; border: 0; pointer-events: none; }
+.head-cone { transform-origin: 60px 60px; transition: transform .15s linear; display: block; }

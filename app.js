@@ -97,6 +97,7 @@ async function boot() {
   if (qp) $('#codeIn').value = qp.toUpperCase();
   bindUi();
   startGeo();
+  if (!(typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function')) startCompass();
   setInterval(tick, 1000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
 
@@ -124,7 +125,12 @@ function startGeo() {
   }
   if (!navigator.geolocation) { toast('This device has no GPS access'); return; }
   S.geoWatch = navigator.geolocation.watchPosition(
-    (p) => { S.pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }; },
+    (p) => {
+      S.pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy };
+      // no compass? use the direction you're walking in
+      if (Date.now() - lastCompassAt > 3000 && p.coords.heading != null && !isNaN(p.coords.heading) && (p.coords.speed || 0) > 0.8) S.heading = p.coords.heading;
+      updateHeading();
+    },
     (e) => toast(e.code === 1 ? 'Location blocked: allow location access for this site' : 'Waiting for GPS…'),
     { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 },
   );
@@ -145,6 +151,49 @@ async function keepAwake() {
       S.wakeLock = await navigator.wakeLock.request('screen');
     }
   } catch {}
+}
+
+// ---------- compass: which way you're facing ----------
+let lastCompassAt = 0, headRaf = 0;
+function onOrientation(e) {
+  let h = null;
+  if (e.webkitCompassHeading != null) h = e.webkitCompassHeading;           // iPhone
+  else if (e.absolute && e.alpha != null) h = 360 - e.alpha;                // Android
+  if (h == null || isNaN(h)) return;
+  const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  S.heading = (h + so + 360) % 360; lastCompassAt = Date.now();
+  if (!headRaf) headRaf = requestAnimationFrame(() => { headRaf = 0; updateHeading(); });
+}
+let compassOn = false;
+function startCompass() {
+  if (compassOn) return; compassOn = true;
+  if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrientation);
+  else window.addEventListener('deviceorientation', onOrientation);
+}
+function askCompass() {
+  // iPhone needs permission from a tap; Android just works
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    DeviceOrientationEvent.requestPermission().then((r) => { if (r === 'granted') startCompass(); }).catch(() => {});
+  } else startCompass();
+}
+function updateHeading() {
+  if (!S.map) return;
+  if (!S.headMarker) {
+    S.map.createPane('heading').style.zIndex = 390; // just under the player dots
+    S.headMarker = L.marker([0, 0], { pane: 'heading', interactive: false, keyboard: false,
+      icon: L.divIcon({ className: 'head-wrap', iconSize: [120, 120], html:
+        '<svg class="head-cone" viewBox="0 0 120 120" width="120" height="120"><defs><radialGradient id="hg" cx="60" cy="60" r="60" gradientUnits="userSpaceOnUse">' +
+        '<stop offset="0" stop-color="#3b82f6" stop-opacity=".7"/><stop offset="1" stop-color="#3b82f6" stop-opacity="0"/></radialGradient></defs>' +
+        '<path d="M60 60 L33 6 A60 60 0 0 1 87 6 Z" fill="url(#hg)"/></svg>' }) });
+  }
+  const on = S.pos && S.heading != null && S.screen !== 'home';
+  if (!on) { if (S.map.hasLayer(S.headMarker)) S.headMarker.remove(); return; }
+  S.headMarker.setLatLng([S.pos.lat, S.pos.lng]);
+  if (!S.map.hasLayer(S.headMarker)) S.headMarker.addTo(S.map);
+  const svg = S.headMarker.getElement()?.querySelector('.head-cone');
+  // turn the short way round (359° → 1° is +2°, not -358°)
+  S.headRot = S.headRot == null ? S.heading : S.headRot + ((((S.heading - S.headRot) % 360) + 540) % 360 - 180);
+  if (svg) svg.style.transform = `rotate(${S.headRot}deg)`;
 }
 
 // ---------- create / join / leave ----------
@@ -896,6 +945,7 @@ function onMapClick(e) {
   if (g.state.phase === 'lobby' && isHost()) {
     S.db.set(path('settings/area'), { ...p, r: g.settings.area?.r || 800 });
   } else if (S.fakeGps) {
+    if (S.pos) S.heading = (Math.atan2((p.lng - S.pos.lng) * Math.cos(toRad(p.lat)), p.lat - S.pos.lat) * 180 / Math.PI + 360) % 360;
     S.pos = { ...p, acc: 5 }; S.lastWrite.t = 0; publishLoc(S.db.now());
     drawMap(g, S.db.now());
   }
@@ -1013,6 +1063,7 @@ function drawMap(g, now) {
     L.circleMarker([S.pos.lat, S.pos.lng], { radius: 9, color: '#fff', weight: 3, fillColor: col, fillOpacity: 1 }).addTo(layer)
       .bindTooltip('You', { permanent: true, direction: 'top', offset: [0, -8], className: 'lbl' });
   }
+  updateHeading();
   // fit to area once per screen/round/area
   const fk = `${S.screen}-${st.round}-${s.area ? s.area.lat + ',' + s.area.lng + ',' + s.area.r : 'none'}`;
   if (fk !== S.fitKey) {
@@ -1024,8 +1075,8 @@ function drawMap(g, now) {
 
 // ---------- UI bindings ----------
 function bindUi() {
-  $('#createBtn').onclick = () => { askNotify(); createGame(); };
-  $('#joinBtn').onclick = () => { askNotify(); joinGame(); };
+  $('#createBtn').onclick = () => { askNotify(); askCompass(); createGame(); };
+  $('#joinBtn').onclick = () => { askNotify(); askCompass(); joinGame(); };
   $('#notifyBtn').onclick = askNotify;
   $('#codeIn').onkeydown = (e) => { if (e.key === 'Enter') joinGame(); };
   $('#leaveBtn').onclick = leaveGame;
@@ -1047,7 +1098,7 @@ function bindUi() {
     S.db.set(path('settings/area'), { lat: S.pos.lat, lng: S.pos.lng, r: G().settings.area?.r || 800 });
   };
   $('#startBtn').onclick = () => { askNotify(); startGame(false); };
-  $('#centerBtn').onclick = () => { if (S.pos && S.map) S.map.setView([S.pos.lat, S.pos.lng], Math.max(S.map.getZoom(), 16)); };
+  $('#centerBtn').onclick = () => { askCompass(); if (S.pos && S.map) S.map.setView([S.pos.lat, S.pos.lng], Math.max(S.map.getZoom(), 16)); };
   $('#playersBtn').onclick = () => show('#sheet', true);
   $('#sheetClose').onclick = () => show('#sheet', false);
   $('#sheetList').onclick = (e) => { const b = e.target.closest('[data-catch]'); if (b) markCaught(b.dataset.catch); };

@@ -1,5 +1,5 @@
 // Network-first for the app's own files, cached copy when offline.
-const CACHE = 'manhunt-v5';
+const CACHE = 'manhunt-v6';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'firebase-config.js',
   'manifest.webmanifest', 'vendor/leaflet.js', 'vendor/leaflet.css', 'icons/icon-192.png'];
 self.addEventListener('install', (e) => {
