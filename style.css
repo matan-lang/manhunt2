@@ -114,3 +114,15 @@ body > #mapwrap { position: fixed; left: -9999px; width: 300px; height: 300px; }
   display: flex; flex-direction: column; gap: 6px; align-items: center; width: 92%; max-width: 420px; pointer-events: none; }
 .toast { background: #f1f5f9; color: #0e1014; padding: 10px 14px; border-radius: 12px; font-weight: 600; font-size: 14px; box-shadow: 0 4px 16px #000a; animation: tin .2s; }
 @keyframes tin { from { opacity: 0; transform: translateY(8px); } }
+
+.btn.sos { margin-left: auto; background: #7f1d1d; border-color: var(--red); color: #fff; font-size: 13px; font-weight: 900; }
+.btn.sos.armed { background: var(--red); animation: pulse .6s infinite; }
+#endExtra a { text-decoration: none; display: block; }
+.banner.near { background: #2a0d12; border: 2px solid var(--red); color: #fecaca; }
+.banner.near.t3 { background: var(--red); color: #fff; animation: pulse .7s infinite; }
+.hearts { font-size: 26px; line-height: 1; letter-spacing: 6px; margin-bottom: 2px; }
+.heart { color: #ef4444; } .banner.near.t3 .heart { color: #fff; }
+.heart.off { color: #ffffff2e; }
+.tog { display: flex; gap: 10px; align-items: center; margin-top: 14px; font-size: 14px; }
+.tog input { width: 20px; height: 20px; accent-color: var(--red); }
+.sos-ring { animation: pulse 1s infinite; }

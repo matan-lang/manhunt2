@@ -3,7 +3,7 @@ import { initDb } from './db.js';
 // ---------- constants & helpers ----------
 const DEFAULTS = {
   mode: 'classic', duration: 30, headStart: 5, pingMin: 3, pingMax: 7,
-  circleStart: 400, shrink: 25, circleMin: 75, warnSec: 30, nearRadius: 150, startHunters: 1, area: null,
+  circleStart: 400, shrink: 25, circleMin: 75, warnSec: 30, near1: 100, near2: 50, near3: 25, teamVision: true, startHunters: 1, area: null,
 };
 const DEFAULT_CENTER = { lat: 32.7135, lng: 35.1260 };
 const COLORS = ['#f97316', '#a855f7', '#22c55e', '#eab308', '#ec4899', '#14b8a6', '#f43f5e', '#84cc16', '#06b6d4', '#e879f9'];
@@ -61,7 +61,7 @@ const S = {
   db: null, store: localStorage, me: null, code: null, game: null, unsub: null, unsubConn: null,
   pos: null, fakeGps: false, lastWrite: { t: 0, lat: 0, lng: 0 },
   map: null, dyn: null, fitKey: null, screen: 'home',
-  seenEvents: new Set(), lastPingSeen: 0, round: 0, warnedPing: -1, lastNearBuzz: 0, oobBuzz: 0,
+  seenEvents: new Set(), lastPingSeen: 0, round: 0, warnedPing: -1, lastNearBuzz: 0, lastTier: 0, oobBuzz: 0, sosArmed: 0, safetySeen: 0,
   endDismissed: -1, tagArmed: 0, busy: false, wakeLock: null, geoWatch: null,
 };
 const G = () => S.game;
@@ -252,6 +252,10 @@ function onGame(g) {
     else { toast(`📡 Ping #${g.ping.i}! Runner areas updated`); buzz([200, 100, 200]); beep(880, 2); }
   }
 
+  if (st.endReason === 'safety' && st.safety && st.safety.t !== S.safetySeen) {
+    S.safetySeen = st.safety.t; S.endDismissed = -1;
+    if (st.safety.pid !== S.me) { buzz([800, 200, 800, 200, 800]); beep(1000, 5); }
+  }
   if (st.phase === 'lobby') { setScreen('lobby'); renderLobby(g); }
   else { setScreen('game'); renderGame(g); }
 }
@@ -307,7 +311,9 @@ const FIELDS = [
   ['shrink', 'Circle shrinks each ping (%)', 0, 90],
   ['circleMin', 'Smallest circle (m)', 10, 3000],
   ['warnSec', 'Warn runners before ping (s)', 0, 300],
-  ['nearRadius', '"Hunter nearby" alert (m)', 0, 2000],
+  ['near1', 'Hunter alert ♥ (m)', 0, 2000, 'Runners see hearts as a hunter gets closer'],
+  ['near2', 'Hunter alert ♥♥ (m)', 0, 2000],
+  ['near3', 'Hunter alert ♥♥♥ + vibrate (m)', 0, 2000],
   ['startHunters', 'Starting hunters', 1, 50, 'Used when you don\'t pick them yourself', 'infection'],
 ];
 function buildSettings(host, s) {
@@ -320,7 +326,9 @@ function buildSettings(host, s) {
     <div class="sgrid">${FIELDS.filter((f) => !f[5] || f[5] === s.mode).map((f) => `
       <label for="s_${f[0]}">${f[1]}</label><input id="s_${f[0]}" data-k="${f[0]}" type="number" inputmode="decimal" min="${f[2]}" max="${f[3]}" step="any">
       ${f[4] ? `<div class="hint">${f[4]}</div>` : ''}`).join('')}
-    </div>`;
+    </div>
+    <label class="tog"><input type="checkbox" id="s_teamVision"> Teammates see each other's exact location</label>`;
+  $('#s_teamVision').onchange = (e) => S.db.set(path('settings/teamVision'), e.target.checked);
   $('#modeSeg').onclick = (e) => {
     const m = e.target.dataset.mode;
     if (m) S.db.set(path('settings/mode'), m);
@@ -335,6 +343,9 @@ function buildSettings(host, s) {
       const cur = G().settings;
       if (f[0] === 'pingMin' && v > cur.pingMax) upd.pingMax = v;
       if (f[0] === 'pingMax' && v < cur.pingMin) upd.pingMin = v;
+      if (f[0] === 'near1') { if (cur.near2 > v) upd.near2 = v; if (cur.near3 > v) upd.near3 = Math.min(cur.near3, v); }
+      if (f[0] === 'near2') { if (cur.near1 < v) upd.near1 = v; if (cur.near3 > v) upd.near3 = v; }
+      if (f[0] === 'near3') { if (cur.near2 < v) upd.near2 = v; if (cur.near1 < v) upd.near1 = v; }
       S.db.update(path('settings'), upd);
     };
   });
@@ -344,6 +355,7 @@ function fillSettings(s) {
   $('#modeDesc').textContent = s.mode === 'classic'
     ? 'Two teams. One runs, one hunts. Tagged runners are out. Then the teams swap.'
     : 'A few hunters start. Every tagged runner becomes a hunter. The game ends when no one is left.';
+  $('#s_teamVision').checked = !!s.teamVision;
   document.querySelectorAll('#settings input[data-k]').forEach((inp) => {
     if (document.activeElement !== inp) inp.value = s[inp.dataset.k];
   });
@@ -355,7 +367,9 @@ function settingsSummary(s) {
     `Head start: ${s.headStart} min`,
     `Pings every ${s.pingMin}–${s.pingMax} min (random)`,
     `Circle: ${s.circleStart} m, shrinking ${s.shrink}% per ping, down to ${s.circleMin} m`,
-    `Runners get a ${s.warnSec}s ping warning and an alert when a hunter is within ${s.nearRadius} m`,
+    `Runners get a ${s.warnSec}s ping warning`,
+    `Hunter alerts: ♥ ${s.near1} m · ♥♥ ${s.near2} m · ♥♥♥ + vibrate ${s.near3} m`,
+    s.teamVision ? 'Teammates see each other live' : 'Teammates can\'t see each other',
   ];
   return `<ul class="summary">${li.map((x) => `<li>${x}</li>`).join('')}</ul>`;
 }
@@ -401,7 +415,7 @@ async function startGame(nextRound = false) {
     state: {
       phase: 'playing', round, runnerTeam, startedAt: now, headStartEnds: hsEnd,
       endsAt: s.duration > 0 ? hsEnd + s.duration * 60000 : 0,
-      nextPingAt: hsEnd + rand(s.pingMin, s.pingMax) * 60000, pingIndex: 0,
+      nextPingAt: hsEnd + rand(s.pingMin, s.pingMax) * 60000, pingIndex: 0, safety: null,
     },
     ping: null, events: null,
   };
@@ -427,6 +441,16 @@ async function markCaught(pid) {
   const now = S.db.now();
   await S.db.update(path(`players/${pid}`), { role: inf ? 'hunter' : 'caught', caughtAt: now });
   S.db.push(path('events'), { t: now, text: inf ? `🧟 ${p.name} was infected!` : `🎯 ${p.name} was caught!` });
+}
+
+async function safetyStop() {
+  const g = G(); if (!g) return;
+  const me = myPlayer(), now = S.db.now();
+  const safety = { pid: S.me, name: me?.name || '?', t: now, ...(S.pos ? { lat: S.pos.lat, lng: S.pos.lng } : {}) };
+  S.lastWrite.t = 0; publishLoc(now);
+  await S.db.update(path('state'), { phase: 'ended', endReason: 'safety', endedAt: now, safety,
+    survivors: Object.values(g.players).filter((p) => p.role === 'runner').map((p) => p.name) });
+  S.db.push(path('events'), { t: now, text: `🆘 ${safety.name} pressed SOS`, silent: true });
 }
 
 // ---------- the 1-second loop ----------
@@ -484,7 +508,21 @@ function renderGame(g) {
   if (ended) {
     const inf = g.settings.mode === 'infection';
     const surv = st.survivors || [];
-    if (st.endReason === 'caught') {
+    if (st.endReason === 'safety' && st.safety) {
+      const sf = st.safety, live = g.locs?.[sf.pid];
+      const l = live && live.t >= sf.t - 60000 ? live : sf;
+      $('#endTitle').textContent = '🆘 Game stopped for safety';
+      if (sf.pid === S.me) {
+        $('#endSub').textContent = 'Everyone can see your location now. Stay where you are if you can.';
+        $('#endExtra').innerHTML = '';
+      } else {
+        const dm = S.pos && l.lat != null ? ` (${Math.round(dist(S.pos, l))} m from you)` : '';
+        $('#endSub').textContent = `${sf.name} pressed SOS${dm}.`;
+        $('#endExtra').innerHTML = l.lat != null
+          ? `<a class="btn danger" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lng}&travelmode=walking">Navigate to ${esc(sf.name)}</a>`
+          : '<span class="muted">Their location is not available.</span>';
+      }
+    } else if (st.endReason === 'caught') {
       $('#endTitle').textContent = inf ? '🧟 No survivors!' : '🎯 Hunters win!';
       const last = Object.values(g.players).filter((p) => p.caughtAt).sort((a, b) => b.caughtAt - a.caughtAt)[0];
       $('#endSub').textContent = (inf ? 'Everyone was infected.' : 'Every runner was caught.') + (last ? ` Last one standing: ${last.name}.` : '');
@@ -495,6 +533,7 @@ function renderGame(g) {
       $('#endTitle').textContent = 'Round ended';
       $('#endSub').textContent = surv.length ? `Still free: ${surv.join(', ')}` : '';
     }
+    if (st.endReason !== 'safety') $('#endExtra').innerHTML = '';
     show('#endHost', host); show('#endWait', !host);
     $('#nextRoundBtn').textContent = inf ? 'Play again' : `Swap teams: Team ${st.runnerTeam === 'A' ? 'B' : 'A'} runs`;
   }
@@ -546,16 +585,22 @@ function updateHud(g, now) {
       banners.push(`<div class="banner warn">📡 Ping in ${Math.ceil(dt / 1000)}s</div>`);
       if (S.warnedPing !== st.pingIndex) { S.warnedPing = st.pingIndex; buzz([150, 80, 150]); beep(660, 2); }
     }
-    if (!inHead && s.nearRadius > 0) {
-      const near = Object.entries(g.players).some(([id, p]) => {
+    if (!inHead) {
+      let d = Infinity;
+      for (const [id, p] of Object.entries(g.players)) {
         const l = g.locs?.[id];
-        return id !== S.me && p.role === 'hunter' && l && now - l.t < 60000 && dist(S.pos, l) <= s.nearRadius;
-      });
-      if (near) {
-        banners.push('<div class="banner danger">⚠️ Hunter nearby!</div>');
-        if (now - S.lastNearBuzz > 15000) { S.lastNearBuzz = now; buzz([400, 150, 400]); beep(440, 3); }
+        if (id !== S.me && p.role === 'hunter' && l && now - l.t < 60000) d = Math.min(d, dist(S.pos, l));
       }
-    }
+      const tier = d <= s.near3 && s.near3 > 0 ? 3 : d <= s.near2 && s.near2 > 0 ? 2 : d <= s.near1 && s.near1 > 0 ? 1 : 0;
+      if (tier) {
+        const hearts = '<span class="heart">♥</span>'.repeat(tier) + '<span class="heart off">♥</span>'.repeat(3 - tier);
+        const text = tier === 3 ? `Hunter within ${s.near3} m!` : tier === 2 ? `Hunter within ${s.near2} m` : `Hunter within ${s.near1} m`;
+        banners.push(`<div class="banner near t${tier}"><div class="hearts">${hearts}</div>${text}</div>`);
+      }
+      if (tier > S.lastTier) { buzz(tier === 3 ? [500, 120, 500] : 120 * tier); beep(440 + tier * 110, tier); S.lastNearBuzz = now; }
+      else if (tier === 3 && now - S.lastNearBuzz > 3000) { S.lastNearBuzz = now; buzz([500, 120, 500]); }
+      S.lastTier = tier;
+    } else S.lastTier = 0;
     if (s.area && dist(S.pos, s.area) > s.area.r) {
       banners.push('<div class="banner danger">🚧 Out of bounds! Hunters can see your exact spot.</div>');
       if (now - S.oobBuzz > 20000) { S.oobBuzz = now; buzz(600); }
@@ -630,9 +675,9 @@ function drawMap(g, now) {
           }
         }
       }
-      // fellow hunters, live
+      // fellow hunters, live (if team vision is on)
       for (const [id, p] of Object.entries(g.players)) {
-        if (id === S.me || p.role !== 'hunter') continue;
+        if (id === S.me || p.role !== 'hunter' || !s.teamVision) continue;
         const l = g.locs?.[id]; if (!l) continue;
         lbl(L.circleMarker([l.lat, l.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#ef4444', fillOpacity: fresh(l) ? 1 : 0.3 }).addTo(layer), p.name);
       }
@@ -642,6 +687,22 @@ function drawMap(g, now) {
       if (c && !c.noSignal) {
         lbl(L.circle([c.lat, c.lng], { radius: c.r, color: '#f59e0b', weight: 2, dashArray: '4 6', fillOpacity: 0.08 }).addTo(layer), 'What hunters saw');
       }
+      if (s.teamVision) {
+        for (const [id, p] of Object.entries(g.players)) {
+          if (id === S.me || p.role !== 'runner') continue;
+          const l = g.locs?.[id]; if (!l) continue;
+          lbl(L.circleMarker([l.lat, l.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#22c55e', fillOpacity: fresh(l) ? 1 : 0.3 }).addTo(layer), p.name);
+        }
+      }
+    }
+  }
+  const sos = st.endReason === 'safety' && st.safety;
+  if (sos) {
+    const live = g.locs?.[sos.pid];
+    const l = live && live.t >= sos.t - 60000 ? live : sos;
+    if (l && l.lat != null && sos.pid !== S.me) {
+      L.circle([l.lat, l.lng], { radius: 40, color: '#ef4444', weight: 2, fillOpacity: 0.2, className: 'sos-ring' }).addTo(layer);
+      lbl(L.circleMarker([l.lat, l.lng], { radius: 11, color: '#fff', weight: 3, fillColor: '#ef4444', fillOpacity: 1 }).addTo(layer), `SOS: ${sos.name}`, 'oob');
     }
   }
   if (S.pos) {
@@ -687,6 +748,12 @@ function bindUi() {
   $('#sheetClose').onclick = () => show('#sheet', false);
   $('#sheetList').onclick = (e) => { const b = e.target.closest('[data-catch]'); if (b) markCaught(b.dataset.catch); };
   $('#endRoundBtn').onclick = () => endGame('host');
+  $('#sosBtn').onclick = () => {
+    if (Date.now() - S.sosArmed < 4000) { S.sosArmed = 0; $('#sosBtn').classList.remove('armed'); safetyStop(); return; }
+    S.sosArmed = Date.now(); $('#sosBtn').classList.add('armed');
+    toast('Tap SOS again to stop the game and share your location with everyone', 4000);
+    setTimeout(() => { if (Date.now() - S.sosArmed >= 3900) $('#sosBtn').classList.remove('armed'); }, 4000);
+  };
   $('#tagBtn').onclick = () => {
     if (Date.now() - S.tagArmed < 3000) { S.tagArmed = 0; $('#tagBtn').textContent = "I've been tagged"; markCaught(S.me); return; }
     S.tagArmed = Date.now();
