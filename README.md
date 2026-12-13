@@ -10,6 +10,16 @@ Real-world hide and chase. Hunters get a fuzzy, shrinking circle of each runner'
 Round length, head start, ping range (random time between X and Y minutes), first circle size,
 shrink % per ping, smallest circle, ping warning for runners, "hunter nearby" alert distance, play-area circle.
 
+## Power-ups
+Hunters always start with some power-ups (2 by default) and runners start with 1. More appear as ⚡ drops
+inside the play area: walk within 20 m of one to grab a random power-up for your side. The host can switch each one on or off.
+
+Runner: 👻 Ghost (next ping shows no signal) · 🎭 Decoy (next circle lands somewhere random) · 💨 Smoke (next circle twice as big) ·
+📡 Radar (see all hunters for 10 s) · 📵 Jammer (hunters within 150 m lose their teammates for 60 s)
+
+Hunter: 🔍 Scan (ping right now) · 🎯 Sharp ping (next circles half the size) · 📍 Tracker (one runner's exact spot for 10 s) ·
+🤫 Silent step (no hearts for runners for 2 min) · 🧊 Freeze (runners must hold still for 30 s; movers are revealed for 60 s)
+
 ## Try it without Firebase
 While `firebase-config.js` still says PASTE, the app runs in **demo mode**. Open it in several tabs of one
 browser; each tab is a player. Tap the map to move.
