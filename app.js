@@ -3,10 +3,10 @@ import { initDb } from './db.js';
 // ---------- constants & helpers ----------
 const DEFAULTS = {
   mode: 'classic', duration: 30, headStart: 5, pingMin: 3, pingMax: 7,
-  circleStart: 400, shrink: 25, circleMin: 75, warnSec: 30, near1: 100, near2: 50, near3: 25, huntNear: 50, huntNearCd: 3, trapRadius: 15, teamVision: true, startHunters: 1, area: null,
+  circleStart: 400, shrink: 25, circleMin: 75, warnSec: 30, near1: 100, near2: 50, near3: 25, huntNear: 50, huntNearCd: 3, trapRadius: 15, teamVision: true, runnerDelay: 0, hunterDelay: 0, freezeRadius: 40, pickupRadius: 35, dropDespawn: 5, startHunters: 1, area: null,
   puRunnerStart: 1, puHunterStart: 2, drops: 3, dropRespawn: 2, pu: null,
 };
-export const VERSION = 'v8';
+export const VERSION = 'v9';
 const DEFAULT_CENTER = { lat: 32.7135, lng: 35.1260 };
 const COLORS = ['#f97316', '#a855f7', '#22c55e', '#eab308', '#ec4899', '#14b8a6', '#f43f5e', '#84cc16', '#06b6d4', '#e879f9'];
 const FRESH_MS = 120000;
@@ -75,7 +75,7 @@ const S = {
   db: null, store: localStorage, me: null, code: null, game: null, unsub: null, unsubConn: null,
   pos: null, fakeGps: false, lastWrite: { t: 0, lat: 0, lng: 0 },
   map: null, dyn: null, fitKey: null, screen: 'home',
-  seenEvents: new Set(), lastPingSeen: 0, round: 0, warnedPing: -1, lastNearBuzz: 0, lastTier: 0, oobBuzz: 0, sosArmed: 0, safetySeen: 0, huntNearAt: 0, trackedSeen: 0, seenTraps: new Set(), trapTried: new Set(), triedDrops: new Set(), radarUntil: 0, trackUntil: 0, trackPid: null, pickTracker: null, freezeT: 0, freezeAnchor: null, freezeBusted: false,
+  seenEvents: new Set(), lastPingSeen: 0, round: 0, warnedPing: -1, lastNearBuzz: 0, lastTier: 0, oobBuzz: 0, sosArmed: 0, safetySeen: 0, huntNearAt: 0, trackedSeen: 0, seenTraps: new Set(), trapTried: new Set(), triedDrops: new Set(), radarUntil: 0, trackUntil: 0, trackPid: null, pickTracker: null, freezeT: 0, freezeAnchor: null, freezeBusted: false, locHist: {}, nearMark: {}, dist: 0, distTotal: 0, distAnchor: null, distDirty: false,
   endDismissed: -1, tagArmed: 0, busy: false, wakeLock: null, geoWatch: null,
 };
 const G = () => S.game;
@@ -137,9 +137,23 @@ function startGeo() {
     { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 },
   );
 }
+function trackDistance(g) {
+  if (!S.pos || g.state?.phase !== 'playing' || !['runner', 'hunter'].includes(myRole())) { S.distAnchor = null; return; }
+  if ((S.pos.acc || 0) > 50) return; // too fuzzy to count
+  if (!S.distAnchor) { S.distAnchor = { ...S.pos }; return; }
+  const d = dist(S.distAnchor, S.pos);
+  if (d >= Math.max(12, (S.pos.acc || 0) * 0.8) && d < 500) { // ignore GPS wobble and teleports
+    S.dist += d; S.distTotal += d; S.distDirty = true; S.distAnchor = { ...S.pos };
+  } else if (d >= 500) S.distAnchor = { ...S.pos };
+}
+const fmtDist = (m) => (m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m || 0) + ' m');
 function publishLoc(now) {
   if (!S.pos || !S.code || !G()) return;
   const playing = G().state?.phase === 'playing';
+  if (S.distDirty && now - (S.distWriteAt || 0) > 5000) {
+    S.distDirty = false; S.distWriteAt = now;
+    S.db.update(path(`players/${S.me}`), { dist: Math.round(S.dist), distTotal: Math.round(S.distTotal) });
+  }
   const since = now - S.lastWrite.t;
   const moved = dist(S.pos, S.lastWrite);
   if (since > (playing ? 5000 : 15000) || (moved > 10 && since > 1500)) {
@@ -211,10 +225,14 @@ async function createGame() {
   try {
     let code = genCode();
     while (await S.db.get(`games/${code}`)) code = genCode();
-    const area = S.pos ? { lat: S.pos.lat, lng: S.pos.lng, r: 800 } : null;
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem('mh-settings')) || {}; } catch {}
+    let area = saved.area || null;
+    // reuse the last play area unless you're somewhere else now
+    if (S.pos && (!area || dist(S.pos, area) > Math.max(3000, area.r * 2))) area = { lat: S.pos.lat, lng: S.pos.lng, r: area?.r || 800 };
     await S.db.set(`games/${code}`, {
       createdAt: S.db.now(), host: S.me,
-      settings: { ...DEFAULTS, area },
+      settings: { ...DEFAULTS, ...saved, area },
       state: { phase: 'lobby', round: 0, runnerTeam: 'A' },
       players: { [S.me]: { name, team: 'A', joinedAt: S.db.now(), online: true } },
     });
@@ -263,6 +281,8 @@ async function enterGame(code) {
     S.db.set(path(`players/${S.me}/online`), true);
   });
   S.lastWrite.t = 0;
+  const mine = (await S.db.get(path(`players/${S.me}`))) || {};
+  S.dist = mine.dist || 0; S.distTotal = mine.distTotal || 0; S.distAnchor = null;
   keepAwake();
   history.replaceState(null, '', location.pathname + (S.db.demo ? '?demo' : '') );
 }
@@ -296,10 +316,19 @@ function onGame(g) {
   const prev = S.game;
   S.game = g;
   g.settings = { ...DEFAULTS, ...(g.settings || {}) };
+  if (g.host === S.me) { try { localStorage.setItem('mh-settings', JSON.stringify(g.settings)); } catch {} }
+  // location history, for showing teammates with a delay
+  const tnow = S.db.now();
+  for (const [id, l] of Object.entries(g.locs || {})) {
+    const h = S.locHist[id] || (S.locHist[id] = []);
+    if (!h.length || h[h.length - 1].t !== l.t) h.push({ lat: l.lat, lng: l.lng, t: l.t });
+    while (h.length > 2 && h[0].t < tnow - 11 * 60000) h.shift();
+  }
   const st = g.state || {};
 
   if (st.round !== S.round) {
     S.round = st.round; S.lastPingSeen = 0; S.warnedPing = -1; S.fitKey = null;
+    if (prev) { S.dist = 0; S.distAnchor = null; }
     S.triedDrops = new Set(); S.trapTried = new Set(); S.huntNearAt = 0; S.radarUntil = 0; S.trackUntil = 0; S.freezeT = 0; S.pickTracker = null;
   }
 
@@ -402,11 +431,16 @@ const FIELDS = [
   ['huntNear', 'Tell hunters a runner is within (m)', 0, 2000, '0 = off'],
   ['huntNearCd', '…at most once every (min)', 0, 60],
   ['trapRadius', 'Trap trigger radius (m)', 5, 100],
+  ['freezeRadius', 'Freeze: how far runners may drift (m)', 10, 200, 'Phone GPS wobbles 10–20 m even when standing still'],
+  ['runnerDelay', 'Runners see teammates with delay (s)', 0, 600, '0 = live. Only applies when teammates can see each other'],
+  ['hunterDelay', 'Hunters see teammates with delay (s)', 0, 600],
   ['startHunters', 'Starting hunters', 1, 50, 'Used when you don\'t pick them yourself', 'infection'],
   ['puHunterStart', 'Hunter starting power-ups', 0, 5],
   ['puRunnerStart', 'Runner starting power-ups', 0, 5],
-  ['drops', 'Power-up drops on the map', 0, 10, `Walk within ${20} m of a ⚡ drop to grab a random power-up`],
+  ['drops', 'Power-up drops on the map', 0, 10],
+  ['pickupRadius', 'Pickup radius (m)', 5, 200, 'Walk this close to a ⚡ drop to grab a random power-up'],
   ['dropRespawn', 'New drop every (min)', 0.5, 30],
+  ['dropDespawn', 'Drops vanish if nobody comes near for (min)', 0, 60, '"Near" = within 150 m. 0 = drops never vanish'],
 ];
 function buildSettings(host, s) {
   if (!host) return;
@@ -470,7 +504,8 @@ function settingsSummary(s) {
     `Runners get a ${s.warnSec}s ping warning`,
     `Hunter alerts: ♥ ${s.near1} m · ♥♥ ${s.near2} m · ♥♥♥ + vibrate ${s.near3} m`,
     s.huntNear > 0 ? `Hunters are told when a runner is within ${s.huntNear} m (at most every ${s.huntNearCd} min)` : 'Hunters get no proximity alerts',
-    s.teamVision ? 'Teammates see each other live' : 'Teammates can\'t see each other',
+    s.teamVision ? `Teammates see each other${s.runnerDelay || s.hunterDelay ? ` (delay: runners ${s.runnerDelay}s, hunters ${s.hunterDelay}s)` : ' live'}` : 'Teammates can\'t see each other',
+    `Freeze: runners may drift ${s.freezeRadius} m · pickup radius ${s.pickupRadius} m` + (s.dropDespawn ? ` · unvisited drops vanish after ${s.dropDespawn} min` : ''),
     `Power-ups: hunters start with ${s.puHunterStart}, runners with ${s.puRunnerStart}; ${s.drops} drops on the map`,
     'In play: ' + Object.keys(PU).filter((k) => puOn(s, k)).map((k) => PU[k].icon + ' ' + PU[k].name).join(', '),
   ];
@@ -525,7 +560,7 @@ async function startGame(nextRound = false) {
   };
   ids.forEach((id) => {
     upd[`players/${id}/role`] = roles[id]; upd[`players/${id}/caughtAt`] = null;
-    upd[`players/${id}/fx`] = null; upd[`players/${id}/inv`] = startingInv(s, roles[id]);
+    upd[`players/${id}/fx`] = null; upd[`players/${id}/inv`] = startingInv(s, roles[id]); upd[`players/${id}/dist`] = 0;
   });
   if (s.area && s.drops > 0) {
     upd.drops = {};
@@ -571,6 +606,7 @@ let pingBusy = false, endBusy = false, dropBusy = false, pickBusy = false;
 async function tick() {
   const g = G(); if (!g) return;
   const now = S.db.now();
+  trackDistance(g);
   publishLoc(now);
   const st = g.state || {}, s = g.settings;
   if (st.phase === 'playing') {
@@ -611,10 +647,25 @@ async function tick() {
       } catch (e) { console.warn('drop', e); }
       dropBusy = false;
     }
+    // mark drops as visited, and remove drops nobody has come near for a while
+    for (const [id, d] of Object.entries(g.drops || {})) {
+      if (d.lat == null || d.takenBy) continue;
+      if (S.pos && ['runner', 'hunter'].includes(myRole()) && dist(S.pos, d) <= 150 && now - (S.nearMark[id] || 0) > 30000) {
+        S.nearMark[id] = now; S.db.set(path(`drops/${id}/near`), now);
+      }
+      if (s.dropDespawn > 0 && now - Math.max(d.t || 0, d.near || 0) > s.dropDespawn * 60000 && !S.nearMark['gone' + id]) {
+        S.nearMark['gone' + id] = now;
+        S.db.transaction(path(`drops/${id}`), (cur) => {
+          if (!cur) return cur;
+          if (cur.takenBy || now - Math.max(cur.t || 0, cur.near || 0) <= s.dropDespawn * 60000) return;
+          return null;
+        }).catch(() => {});
+      }
+    }
     // pick up drops you're standing on
     const role = myRole();
     if (S.pos && (role === 'runner' || role === 'hunter') && !pickBusy && !(role === 'hunter' && now < st.headStartEnds)) {
-      const hit = Object.entries(g.drops || {}).find(([id, d]) => d.lat != null && !d.takenBy && !S.triedDrops.has(id) && dist(S.pos, d) <= PICKUP_M);
+      const hit = Object.entries(g.drops || {}).find(([id, d]) => d.lat != null && !d.takenBy && !S.triedDrops.has(id) && dist(S.pos, d) <= s.pickupRadius);
       if (hit) {
         pickBusy = true; S.triedDrops.add(hit[0]);
         try {
@@ -651,7 +702,8 @@ async function tick() {
   }
   if (S.screen === 'game') {
     updateHud(g, now);
-    const fast = now < S.radarUntil || now < S.trackUntil || (st.freeze && now < st.freeze.until + 2000);
+    const fast = now < S.radarUntil || now < S.trackUntil || (st.freeze && now < st.freeze.until + 2000)
+      || Object.values(g.players).some((p) => p.fx?.exposedUntil > now - 2000);
     if (fast || now % 5000 < 1000) drawMap(g, now);
   }
 }
@@ -672,7 +724,6 @@ function buildPing(g, i, now, sharp) {
 }
 
 // ---------- power-ups ----------
-const PICKUP_M = 20;
 const PU = {
   ghost:   { side: 'runner', icon: '👻', name: 'Ghost', desc: 'Your next ping shows "no signal".' },
   decoy:   { side: 'runner', icon: '🎭', name: 'Decoy', desc: 'Your next ping circle lands somewhere random in the play area.' },
@@ -758,7 +809,7 @@ function renderPuSheet(g) {
       `<button class="btn" data-track="${id}">📍 ${esc(q.name)}</button>`).join('') +
       '<button class="btn ghost small" data-track="">Cancel</button></div>';
   } else if (!inv.length) {
-    html += `<p class="muted">No power-ups. Grab ⚡ drops on the map by walking within ${PICKUP_M} m of them.</p>`;
+    html += `<p class="muted">No power-ups. Grab ⚡ drops on the map by walking within ${g.settings.pickupRadius} m of them.</p>`;
   } else {
     html += '<div class="plist">' + inv.map(([k, t]) => {
       const d = PU[t]; if (!d) return '';
@@ -807,7 +858,12 @@ function renderGame(g) {
       $('#endTitle').textContent = 'Round ended';
       $('#endSub').textContent = surv.length ? `Still free: ${surv.join(', ')}` : '';
     }
-    if (st.endReason !== 'safety') $('#endExtra').innerHTML = '';
+    if (st.endReason !== 'safety') {
+      const rows = Object.entries(g.players).map(([id, p]) => [p.name, id === S.me ? S.dist : p.dist || 0, id === S.me ? S.distTotal : p.distTotal || 0])
+        .sort((a, b) => b[1] - a[1]);
+      $('#endExtra').innerHTML = '<div class="dist-table"><b>🏃 Distance this round</b>' + rows.map(([n, d, t]) =>
+        `<div class="row"><span>${esc(n)}</span><span>${fmtDist(d)}${t > d + 50 ? ` <span class="muted small">· ${fmtDist(t)} total</span>` : ''}</span></div>`).join('') + '</div>';
+    }
     show('#endHost', host); show('#endWait', !host);
     $('#nextRoundBtn').textContent = inf ? 'Play again' : `Swap teams: Team ${st.runnerTeam === 'A' ? 'B' : 'A'} runs`;
   }
@@ -824,7 +880,7 @@ function renderSheet(g) {
     const gps = age == null ? 'no GPS yet' : age < 30 ? 'GPS live' : `GPS ${fmt(age * 1000)} ago`;
     const btn = host && playing && p.role === 'runner' ? `<button class="btn small danger" data-catch="${id}">Caught</button>` : '';
     return `<div class="prow"><span class="dot ${p.online === false ? 'off' : ''}"></span>
-      <span class="nm">${esc(p.name)}${id === S.me ? ' <span class="muted small">(you)</span>' : ''}<br><span class="muted small">${gps}</span></span>
+      <span class="nm">${esc(p.name)}${id === S.me ? ' <span class="muted small">(you)</span>' : ''}<br><span class="muted small">${gps} · 🏃 ${fmtDist(id === S.me ? S.dist : p.dist)}${p.distTotal > (p.dist || 0) + 50 ? ` (${fmtDist(id === S.me ? S.distTotal : p.distTotal)} total)` : ''}</span></span>
       <span class="chip ${p.role || ''}">${p.role || '—'}</span>${btn}</div>`;
   }).join('') + '</div>';
 }
@@ -848,6 +904,7 @@ function updateHud(g, now) {
     status = `${runnersLeft} runner${runnersLeft === 1 ? '' : 's'} left · ${lp}`;
   }
   $('#timerLabel').textContent = label;
+  $('#distLine').textContent = ['runner', 'hunter'].includes(role) || S.dist > 0 ? `🏃 ${fmtDist(S.dist)}` : '';
   $('#timer').textContent = time;
   $('#status').textContent = status;
 
@@ -886,17 +943,21 @@ function updateHud(g, now) {
   const fz = st.freeze, me = myPlayer();
   if (st.phase === 'playing' && fz && now < fz.until) {
     if (role === 'runner' && S.pos) {
-      if (S.freezeT !== fz.t) { S.freezeT = fz.t; S.freezeAnchor = { ...S.pos }; S.freezeBusted = false; buzz([700, 150, 700]); beep(300, 3); notify('🧊 FREEZE!', "Don't move for 30 seconds or hunters will see you", 'freeze'); }
-      if (!S.freezeBusted && dist(S.pos, S.freezeAnchor) > 25) {
+      if (S.freezeT !== fz.t) { S.freezeT = fz.t; S.freezeAnchor = { ...S.pos }; S.freezeBusted = false; S.freezeZoom = true; buzz([700, 150, 700]); beep(300, 3); notify('🧊 FREEZE!', "Don't move for 30 seconds or hunters will see you", 'freeze'); }
+      if (!S.freezeBusted && dist(S.pos, S.freezeAnchor) > s.freezeRadius + Math.min(S.pos.acc || 0, 25)) {
         S.freezeBusted = true; buzz(1000);
         S.db.set(path(`players/${S.me}/fx/exposedUntil`), now + 60000);
       }
-      banners.push(S.freezeBusted
-        ? '<div class="banner danger">🧊 You moved! Hunters can see you for 60 s</div>'
-        : `<div class="banner freeze">🧊 FREEZE! Don't move: ${fmt(fz.until - now)}</div>`);
+      if (!S.freezeBusted) {
+        const left = Math.max(0, Math.round(s.freezeRadius - dist(S.pos, S.freezeAnchor)));
+        banners.push(`<div class="banner freeze">🧊 FREEZE! Stay in the circle: ${fmt(fz.until - now)}<div class="small">${left} m to the edge</div></div>`);
+      }
     } else if (role === 'hunter') {
       banners.push(`<div class="banner freeze">🧊 Freeze: runners who move get revealed (${fmt(fz.until - now)})</div>`);
     }
+  }
+  if (st.phase === 'playing' && role === 'runner' && me?.fx?.exposedUntil > now) {
+    banners.push(`<div class="banner danger">🧊 You moved! Hunters can see you: ${fmt(me.fx.exposedUntil - now)}</div>`);
   }
   if (st.phase === 'playing' && role === 'runner' && me?.fx?.trackedUntil > now && S.trackedSeen !== me.fx.trackedUntil) {
     S.trackedSeen = me.fx.trackedUntil; buzz([300, 100, 300]); notify('📍 You are being tracked!', 'A hunter can see your exact spot for 10 s', 'tracked');
@@ -956,6 +1017,14 @@ function onMapClick(e) {
     drawMap(g, S.db.now());
   }
 }
+// a teammate's position as it was `delay` seconds ago (live when delay is 0)
+function teamLoc(g, id, delay, now) {
+  if (!delay) return g.locs?.[id] || null;
+  const h = S.locHist[id] || [];
+  for (let i = h.length - 1; i >= 0; i--) if (h[i].t <= now - delay * 1000) return h[i];
+  return null;
+}
+const teamLabel = (name, l, delay, now) => (delay ? `${name} · ${fmt(now - l.t)} ago` : name);
 function isJammed(g, now) {
   if (!S.pos) return false;
   return Object.entries(g.players).some(([id, p]) => {
@@ -987,6 +1056,7 @@ function drawMap(g, now) {
     if (st.phase === 'playing') {
       for (const d of Object.values(g.drops || {})) {
         if (d.lat == null || d.takenBy) continue;
+        L.circle([d.lat, d.lng], { radius: s.pickupRadius, color: '#f59e0b', weight: 1, dashArray: '3 5', fillOpacity: 0.06, interactive: false }).addTo(layer);
         L.marker([d.lat, d.lng], { icon: L.divIcon({ className: 'drop-ic', html: '⚡', iconSize: [30, 30] }), interactive: false }).addTo(layer);
       }
     }
@@ -1025,16 +1095,22 @@ function drawMap(g, now) {
       for (const [id, p] of Object.entries(g.players)) {
         const l = g.locs?.[id];
         if (p.role !== 'runner' || !l || st.phase !== 'playing') continue;
-        if (p.fx?.exposedUntil > now) lbl(L.circleMarker([l.lat, l.lng], { radius: 9, color: '#fff', weight: 3, fillColor: '#38bdf8', fillOpacity: 1 }).addTo(layer), `🧊 ${p.name} moved!`, 'oob');
+        if (p.fx?.exposedUntil > now) lbl(L.circleMarker([l.lat, l.lng], { radius: 9, color: '#fff', weight: 3, fillColor: '#38bdf8', fillOpacity: 1 }).addTo(layer), `🧊 ${p.name} moved! ${fmt(p.fx.exposedUntil - now)}`, 'oob');
         else if (id === S.trackPid && now < S.trackUntil) lbl(L.circleMarker([l.lat, l.lng], { radius: 9, color: '#fff', weight: 3, fillColor: '#ef4444', fillOpacity: 1 }).addTo(layer), `📍 ${p.name}`, 'oob');
       }
       // fellow hunters, live (if team vision is on)
       for (const [id, p] of Object.entries(g.players)) {
         if (id === S.me || p.role !== 'hunter' || !s.teamVision || (role === 'hunter' && isJammed(g, now))) continue;
-        const l = g.locs?.[id]; if (!l) continue;
-        lbl(L.circleMarker([l.lat, l.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#ef4444', fillOpacity: fresh(l) ? 1 : 0.3 }).addTo(layer), p.name);
+        const dl = role === 'hunter' ? s.hunterDelay : 0;
+        const l = teamLoc(g, id, dl, now); if (!l) continue;
+        lbl(L.circleMarker([l.lat, l.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#ef4444', fillOpacity: dl || fresh(l) ? 1 : 0.3 }).addTo(layer), teamLabel(p.name, l, dl, now));
       }
     } else {
+      // runner: during a freeze, show the circle you must stay in
+      if (st.freeze && now < st.freeze.until && S.freezeAnchor && S.freezeT === st.freeze.t && !S.freezeBusted) {
+        L.circle([S.freezeAnchor.lat, S.freezeAnchor.lng], { radius: s.freezeRadius, color: '#38bdf8', weight: 3, fillColor: '#38bdf8', fillOpacity: 0.12, interactive: false }).addTo(layer);
+        if (S.freezeZoom) { S.freezeZoom = false; S.map.fitBounds(L.latLng(S.freezeAnchor.lat, S.freezeAnchor.lng).toBounds(s.freezeRadius * 5)); }
+      }
       // runner: show what the hunters saw of me
       const c = g.ping?.circles?.[S.me];
       if (c && !c.noSignal) {
@@ -1049,8 +1125,8 @@ function drawMap(g, now) {
       if (s.teamVision) {
         for (const [id, p] of Object.entries(g.players)) {
           if (id === S.me || p.role !== 'runner') continue;
-          const l = g.locs?.[id]; if (!l) continue;
-          lbl(L.circleMarker([l.lat, l.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#22c55e', fillOpacity: fresh(l) ? 1 : 0.3 }).addTo(layer), p.name);
+          const l = teamLoc(g, id, s.runnerDelay, now); if (!l) continue;
+          lbl(L.circleMarker([l.lat, l.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#22c55e', fillOpacity: s.runnerDelay || fresh(l) ? 1 : 0.3 }).addTo(layer), teamLabel(p.name, l, s.runnerDelay, now));
         }
       }
     }
