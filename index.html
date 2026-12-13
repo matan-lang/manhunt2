@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+  <title>Manhunt</title>
+  <meta name="theme-color" content="#0e1014">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Manhunt">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="stylesheet" href="vendor/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- HOME -->
+  <section id="home" class="screen">
+    <div class="home-inner">
+      <div class="logo">◎</div>
+      <h1>MANHUNT</h1>
+      <p class="tag">Real-world hide and chase</p>
+      <div id="demoNote" class="note hidden">Demo mode: Firebase isn't set up yet, so the game only works between tabs on this device. Tap the map to move yourself.</div>
+      <label class="field">Your name<input id="nameIn" maxlength="16" autocomplete="nickname" placeholder="e.g. Noa"></label>
+      <button id="createBtn" class="btn primary big">Create game</button>
+      <div class="or"><span>or join a game</span></div>
+      <div class="row">
+        <input id="codeIn" class="code-in" placeholder="CODE" maxlength="4" autocapitalize="characters" autocomplete="off">
+        <button id="joinBtn" class="btn">Join</button>
+      </div>
+      <p id="homeErr" class="err"></p>
+    </div>
+  </section>
+
+  <!-- LOBBY -->
+  <section id="lobby" class="screen hidden">
+    <header class="lobby-head">
+      <div>
+        <div class="muted small">Game code</div>
+        <div id="lobbyCode" class="code"></div>
+      </div>
+      <div class="row">
+        <button id="shareBtn" class="btn small">Invite</button>
+        <button id="leaveBtn" class="btn small ghost">Leave</button>
+      </div>
+    </header>
+    <div class="card">
+      <h3 id="playersTitle">Players</h3>
+      <p id="playersHint" class="muted small"></p>
+      <div id="playerList"></div>
+      <div id="hostTeamBtns" class="row hidden"><button id="shuffleBtn" class="btn small">Shuffle</button></div>
+    </div>
+    <div class="card">
+      <h3>Play area</h3>
+      <p id="areaHint" class="muted small"></p>
+      <div id="lobbyMapSlot" class="map-slot"></div>
+      <div id="areaCtl" class="hidden">
+        <label class="field">Radius: <b id="areaRVal"></b>
+          <input id="areaR" type="range" min="200" max="5000" step="50">
+        </label>
+        <button id="areaMeBtn" class="btn small">Center on my location</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Rules</h3>
+      <div id="settings"></div>
+    </div>
+    <div class="lobby-foot">
+      <button id="startBtn" class="btn primary big hidden">Start game</button>
+      <p id="waitHost" class="muted center">Waiting for the host to start…</p>
+    </div>
+  </section>
+
+  <!-- GAME -->
+  <section id="game" class="screen hidden">
+    <div id="gameMapSlot" class="map-full"></div>
+    <div class="hud-top">
+      <span id="rolePill" class="pill"></span>
+      <div class="timer-box">
+        <div id="timerLabel" class="tiny"></div>
+        <div id="timer" class="timer"></div>
+      </div>
+      <span id="pingPill" class="pill dim"></span>
+    </div>
+    <div id="status" class="status"></div>
+    <div id="banners"></div>
+    <div class="hud-bottom">
+      <button id="centerBtn" class="btn round" title="Center on me">◎</button>
+      <button id="playersBtn" class="btn">Players</button>
+      <button id="tagBtn" class="btn danger hidden">I've been tagged</button>
+    </div>
+    <div id="sheet" class="sheet hidden">
+      <div class="sheet-head"><b>Players</b><button id="sheetClose" class="btn small ghost">Close</button></div>
+      <div id="sheetList"></div>
+      <div id="hostGameCtl" class="hidden"><button id="endRoundBtn" class="btn small danger">End round now</button></div>
+      <button id="quitBtn" class="btn small ghost">Leave game</button>
+    </div>
+    <div id="endOverlay" class="overlay hidden">
+      <div class="overlay-card">
+        <h2 id="endTitle"></h2>
+        <p id="endSub"></p>
+        <div id="endHost" class="col">
+          <button id="nextRoundBtn" class="btn primary"></button>
+          <button id="toLobbyBtn" class="btn">Back to lobby</button>
+        </div>
+        <p id="endWait" class="muted">Waiting for the host…</p>
+        <button id="endClose" class="btn ghost small">View map</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="mapwrap"><div id="map"></div></div>
+  <div id="toasts"></div>
+
+  <script src="vendor/leaflet.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
